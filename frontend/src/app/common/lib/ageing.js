@@ -50,3 +50,31 @@ export const vendorAgeing = (v) => ({
   d60: v?.aging?.sixtyPlus,
   d90: v?.aging?.ninetyPlus,
 });
+
+/**
+ * Two-line totals row for the ageing table, from a buildAgeing() result.
+ * `label` is e.g. "All customers"; `noun` names the rows ("accounts").
+ */
+export function ageingTotals(ageing, label, { isLoading = false } = {}) {
+  const inr = (n) => (n < 0 ? "−" : "") + "₹" + Math.abs(Math.round(n)).toLocaleString("en-IN");
+  const overdue = ageing.d30 + ageing.d60 + ageing.d90;
+  const pct = (v) => `${ageing.share(v)}%`;
+  const dash = isLoading ? "—" : null;
+  const accounts = (n) => `${n} ${n === 1 ? "account" : "accounts"}`;
+  return {
+    label: isLoading ? label : `${label} · ${ageing.count}`,
+    sub: isLoading ? "" : `${accounts(ageing.risk)} 90+ days past due`,
+    total: dash || inr(ageing.total),
+    totalSub: isLoading ? "" : `${inr(overdue)} overdue`,
+    overdue: dash || inr(overdue),
+    overdueSub: isLoading ? "" : `${pct(overdue)} of total`,
+    current: dash || inr(ageing.current),
+    currentSub: isLoading ? "" : `${pct(ageing.current)} · within terms`,
+    d30: dash || inr(ageing.d30),
+    d30Sub: isLoading ? "" : `${pct(ageing.d30)} of total`,
+    d60: dash || inr(ageing.d60),
+    d60Sub: isLoading ? "" : `${pct(ageing.d60)} of total`,
+    d90: dash || inr(ageing.d90),
+    d90Sub: isLoading ? "" : `${pct(ageing.d90)} · ${accounts(ageing.risk)}`,
+  };
+}

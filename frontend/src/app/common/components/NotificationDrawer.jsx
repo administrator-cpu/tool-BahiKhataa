@@ -128,14 +128,13 @@ export default function NotificationMenu() {
             {/* Bell Trigger Button */}
             <button
                 onClick={() => setIsOpen(true)}
-                className="relative p-2 text-slate-500 hover:text-slate-800 hover:bg-slate-100 rounded-full transition-colors focus:outline-none"
+                aria-label={unreadCount > 0 ? `Notifications, ${unreadCount} unread` : "Notifications"}
+                title="Notifications"
+                className="relative grid h-[34px] w-[34px] place-items-center rounded-[10px] text-[#333333] transition-colors hover:bg-white/55 hover:text-[#0A0A0A] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E85002]"
             >
-                <Bell size={20} />
+                <Bell size={18} strokeWidth={1.8} />
                 {unreadCount > 0 && (
-                    <span className="absolute top-1.5 right-1.5 flex h-2.5 w-2.5">
-                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-red-400 opacity-75"></span>
-                        <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-red-500 border-2 border-white"></span>
-                    </span>
+                    <span aria-hidden="true" className="absolute right-[7px] top-[6px] h-[7px] w-[7px] rounded-full bg-[#E85002] shadow-[0_0_0_2px_#EAEAEA]" />
                 )}
             </button>
 
