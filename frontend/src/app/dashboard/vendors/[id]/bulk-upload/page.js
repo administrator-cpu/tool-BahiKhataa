@@ -9,11 +9,13 @@ import Button from "@/app/common/components/Button";
 import DashboardLayout from "@/app/common/layout/DashboardLayout";
 import { safeFormatCurrency } from "@/app/common/lib/utils";
 import { purchaseLedgerService } from "@/app/modules/purchaseLedger/purchaseLedger.service";
+import { reportClientError } from "@/app/common/lib/reportError";
 
 const DATE_COLUMN = "Date (DD-MM-YYYY)";
 
-// Real date cell → "DD-MM-YYYY"; typed text is sent as typed and checked strictly by the server
-const excelDateToText = (value, displayText) => {
+// Real date cell → "DD-MM-YYYY"; typed text is sent as typed and checked strictly by the server.
+// XLSX is passed in because the library is loaded lazily inside the upload handler.
+const excelDateToText = (XLSX, value, displayText) => {
   if (typeof value === "number") {
     const d = XLSX.SSF.parse_date_code(value);
     if (d && d.y && d.m && d.d) return `${String(d.d).padStart(2, "0")}-${String(d.m).padStart(2, "0")}-${d.y}`;
@@ -74,7 +76,7 @@ export default function BulkUploadPage() {
         const valueJson = XLSX.utils.sheet_to_json(worksheet, { raw: true });
 
         const billsToValidate = rawJson.map((row, i) => ({
-          date: excelDateToText(valueJson[i]?.[DATE_COLUMN], row[DATE_COLUMN]),
+          date: excelDateToText(XLSX, valueJson[i]?.[DATE_COLUMN], row[DATE_COLUMN]),
           invoiceNo: row["Invoice Number"] || null,
           description: row["Description"] || null,
           baseAmount: row["Base Amount"] || 0,
@@ -105,8 +107,8 @@ export default function BulkUploadPage() {
         toast.success("Validation complete!", { id: toastId });
 
       } catch (error) {
-        console.error(error);
-        toast.error(error?.response?.data?.message || "Failed to validate file.", { id: toastId });
+        reportClientError(error, { source: "bulk-upload:validate", context: { vendorId, fileName: file.name } });
+        toast.error(error?.response?.data?.message || error?.message || "Failed to validate file.", { id: toastId });
       } finally {
         setIsValidating(false);
         if (fileInputRef.current) fileInputRef.current.value = "";
@@ -131,7 +133,8 @@ export default function BulkUploadPage() {
       toast.success(parts.length ? `Bulk upload successful: ${parts.join(", ")}.` : "Bulk upload successful!", { id: toastId });
       router.push(`/dashboard/purchase-ledger/${vendorId}`);
     } catch (error) {
-      toast.error(error?.response?.data?.message || "Failed to commit upload.", { id: toastId });
+      reportClientError(error, { source: "bulk-upload:commit", context: { vendorId } });
+      toast.error(error?.response?.data?.message || error?.message || "Failed to commit upload.", { id: toastId });
     } finally {
       setIsLoading(false);
     }

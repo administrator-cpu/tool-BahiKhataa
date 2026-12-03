@@ -23,12 +23,16 @@ export const globalErrorHandler = (err, req, res, next) => {
     error = new AppError(`${field} already exists`, 409);
   }
 
-  logger.error(
-    `${req.method} ${req.originalUrl} | ${error.message}${error.statusCode ? ` | Status: ${error.statusCode}` : ""}`
-  );
+  const statusCode = error.statusCode || 500;
+  const context = { status: statusCode, userId: req.user?.id || null };
+  const summary = `${req.method} ${req.originalUrl} | ${error.message}`;
 
-  if (isDev && err.stack) {
-    logger.error(err.stack);
+  // Unexpected failures (5xx / programming errors) are logged with their stack in every
+  // environment, so production logs show where it broke. Expected 4xx stay one line.
+  if (statusCode >= 500 || !error.isOperational) {
+    logger.error(summary, { ...context, stack: err.stack });
+  } else {
+    logger.error(summary, context);
   }
 
   const message = isDev
@@ -37,7 +41,7 @@ export const globalErrorHandler = (err, req, res, next) => {
       ? error.message
       : "Something went wrong";
 
-  res.status(error.statusCode || 500).json({
+  res.status(statusCode).json({
     success: false,
     message,
     ...(isDev && { stack: err.stack }),

@@ -24,6 +24,7 @@ import vendorRouter from './modules/Vendor/vendor.routes.js';
 import purchaseLedgerRouter from './modules/PurchaseLedger/purcahseLedger.routes.js'
 import syncRoutes from './modules/sync/sync.routes.js';
 import circuitBillingRoutes from './modules/circuitBilling/circuitBilling.routes.js';
+import clientLogRoutes from './modules/clientLogs/clientLog.routes.js';
 
 const app = express();
 
@@ -112,6 +113,7 @@ app.use('/api/vendors', vendorRouter);
 app.use('/api/purchase-ledger', purchaseLedgerRouter)
 app.use('/api/sync', syncRoutes);
 app.use('/api/circuit-billing', circuitBillingRoutes);
+app.use('/api/client-logs', clientLogRoutes);
 
 app.get("/health", (req, res) => {
   const dbState = mongoose.connection.readyState === 1 ? "connected" : "disconnected";
