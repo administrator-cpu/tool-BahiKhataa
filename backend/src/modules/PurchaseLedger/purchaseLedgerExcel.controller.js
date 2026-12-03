@@ -1,4 +1,5 @@
 import excelJS from 'exceljs';
+import mongoose from 'mongoose';
 import PurchaseLedger from './purchaseLedger.model.js';
 import Vendor from '../Vendor/vendor.model.js';
 import AppError from '../../utils/AppError.js';
@@ -158,7 +159,7 @@ export const downloadBulkTemplate = catchAsync(async (req, res, next) => {
       error: 'Please enter a valid date in DD-MM-YYYY format (e.g. 07-09-2026).',
       showInputMessage: true,
       promptTitle: 'Date Required',
-      prompt: 'Enter date format: DD-MM-YYYY'
+      prompt: 'Enter the date as DD-MM-YYYY with a 4-digit year, e.g. 01-12-2026'
     };
 
     worksheet.getCell(`E${i}`).dataValidation = {
@@ -198,6 +199,64 @@ const parseExcelAmount = (value) => {
   return text === '' ? NaN : Number(text);
 };
 
+// Bill dates must be DD-MM-YYYY with a 4-digit year. Anything else is rejected, never guessed:
+// JavaScript reads "01-12-26" or "01/12/2026" month-first (12 Jan 2026), which put December bills in January.
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const MIN_BILL_YEAR = 2000;
+const pad2 = (n) => String(n).padStart(2, '0');
+
+const toValidDate = (year, month, day) => {
+  const maxYear = new Date().getFullYear() + 1;
+  if (year < MIN_BILL_YEAR || year > maxYear) return { error: `year must be between ${MIN_BILL_YEAR} and ${maxYear}` };
+  if (month < 1 || month > 12) return { error: 'month must be 01-12' };
+  const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  if (day < 1 || day > daysInMonth) return { error: `${MONTHS[month - 1]} ${year} has no day ${day}` };
+  return { iso: `${year}-${pad2(month)}-${pad2(day)}`, label: `${pad2(day)} ${MONTHS[month - 1]} ${year}` };
+};
+
+// Upload input → { iso: 'YYYY-MM-DD', label: '01 Dec 2026' } or { error }
+export const parseBillDate = (value) => {
+  const text = value === null || value === undefined ? '' : String(value).trim();
+  if (!text) return { error: 'Date is required (DD-MM-YYYY, e.g. 01-12-2026).' };
+
+  const match = text.match(/^(\d{1,2})-(\d{1,2})-(\d{4})$/);
+  if (!match) {
+    let hint = 'use DD-MM-YYYY, e.g. 01-12-2026';
+    if (/^\d{1,2}[-/.]\d{1,2}[-/.]\d{2}$/.test(text)) hint = 'the year must have 4 digits, e.g. 01-12-2026 (not 01-12-26)';
+    else if (/^\d{1,2}[/.]\d{1,2}[/.]\d{4}$/.test(text)) hint = 'use dashes, e.g. 01-12-2026';
+    return { error: `Date "${text}" is not in DD-MM-YYYY format: ${hint}.` };
+  }
+  const result = toValidDate(Number(match[3]), Number(match[2]), Number(match[1]));
+  return result.error ? { error: `Date "${text}" is not a real date: ${result.error}.` } : result;
+};
+
+// Commit receives the preview's ISO date back; check it again before saving
+const parseIsoBillDate = (value) => {
+  const match = typeof value === 'string' && value.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return { error: 'invalid date' };
+  return toValidDate(Number(match[1]), Number(match[2]), Number(match[3]));
+};
+
+// Re-uploading a bill that the old upload saved with day and month swapped (01-12-26 → 12 Jan 2026)
+// corrects its date instead of failing as a duplicate. Only when the saved date is exactly the
+// day/month swap of the correct date in the same year, and the amount is the same.
+const IST_OFFSET_MS = 330 * 60 * 1000;
+const savedDateParts = (date) => {
+  const d = new Date(new Date(date).getTime() + IST_OFFSET_MS); // calendar day as seen in India
+  return { y: d.getUTCFullYear(), m: d.getUTCMonth() + 1, d: d.getUTCDate() };
+};
+const savedDateLabel = (date) => {
+  const p = savedDateParts(date);
+  return `${pad2(p.d)} ${MONTHS[p.m - 1]} ${p.y}`;
+};
+export const isSwappedDate = (savedDate, correctIso) => {
+  if (!savedDate || !correctIso) return false;
+  const [y, m, d] = correctIso.split('-').map(Number);
+  if (d === m) return false; // swapping changes nothing
+  const saved = savedDateParts(savedDate);
+  return saved.y === y && saved.m === d && saved.d === m;
+};
+
 // ==========================================
 // 🔍 DRY RUN & VALIDATE BULK UPLOAD
 // ==========================================
@@ -209,12 +268,19 @@ export const validateBulkUpload = catchAsync(async (req, res, next) => {
   }
 
   const existingInvoices = await PurchaseLedger.find({ vendor: vendorId })
-    .select('invoiceNo')
+    .select('invoiceNo date credit')
     .lean();
 
   const existingInvoiceSet = new Set(
     existingInvoices.map(b => b.invoiceNo?.trim().toLowerCase())
   );
+  const existingByInvoice = new Map();
+  existingInvoices.forEach((b) => {
+    const key = b.invoiceNo?.trim().toLowerCase();
+    if (!key) return;
+    if (!existingByInvoice.has(key)) existingByInvoice.set(key, []);
+    existingByInvoice.get(key).push(b);
+  });
 
   const currentUploadInvoiceSet = new Set();
   const validatedBills = [];
@@ -224,16 +290,8 @@ export const validateBulkUpload = catchAsync(async (req, res, next) => {
     const row = bills[i];
     let rowErrors = [];
 
-    let standardDate = row.date;
-    if (typeof row.date === 'string' && row.date.includes('-')) {
-      const parts = row.date.split('-');
-      if (parts.length === 3 && parts[2].length === 4) {
-        standardDate = `${parts[2]}-${parts[1]}-${parts[0]}`; // Reorder to YYYY-MM-DD
-      }
-    }
-    if (!standardDate || isNaN(new Date(standardDate).getTime())) {
-      rowErrors.push("Valid Date (DD-MM-YYYY) is required.");
-    }
+    const parsedDate = parseBillDate(row.date);
+    if (parsedDate.error) rowErrors.push(parsedDate.error);
     if (!row.invoiceNo) rowErrors.push("Invoice Number is required.");
     if (!row.description) rowErrors.push("Description is required.");
     // Negative amounts are credit notes; only empty, non-numeric or zero is invalid
@@ -242,10 +300,23 @@ export const validateBulkUpload = catchAsync(async (req, res, next) => {
       rowErrors.push("Valid non-zero Base Amount is required (use a negative amount for credit notes).");
     }
 
+    const base = toWhole(parsedBase || 0);
+    const total = toWhole(base * 1.18);
+    const tdsPct = row.tdsPercentage ? Number(row.tdsPercentage) : 0;
+    const tdsAmount = toWhole(base * (tdsPct / 100));
+    const payable = toWhole(total - tdsAmount);
+
+    let dateFix = null;
     const invTrimmed = row.invoiceNo ? row.invoiceNo.toString().trim().toLowerCase() : '';
     if (invTrimmed) {
       if (existingInvoiceSet.has(invTrimmed)) {
-        rowErrors.push(`Invoice "${row.invoiceNo}" already exists in the database.`);
+        const matches = existingByInvoice.get(invTrimmed) || [];
+        const swapped = matches.length === 1 && !parsedDate.error && matches[0].credit === payable && isSwappedDate(matches[0].date, parsedDate.iso);
+        if (swapped) {
+          dateFix = { billId: matches[0]._id, fromLabel: savedDateLabel(matches[0].date) };
+        } else {
+          rowErrors.push(`Invoice "${row.invoiceNo}" already exists in the database.`);
+        }
       }
       if (currentUploadInvoiceSet.has(invTrimmed)) {
         rowErrors.push(`Invoice "${row.invoiceNo}" is duplicated within this upload sheet.`);
@@ -253,15 +324,15 @@ export const validateBulkUpload = catchAsync(async (req, res, next) => {
       currentUploadInvoiceSet.add(invTrimmed);
     }
 
-    const base = toWhole(parsedBase || 0);
-    const total = toWhole(base * 1.18);
-    const tdsPct = row.tdsPercentage ? Number(row.tdsPercentage) : 0;
-    const tdsAmount = toWhole(base * (tdsPct / 100));
-    const payable = toWhole(total - tdsAmount);
-
     const previewRow = {
       originalRow: i + 1,
-      date: standardDate,
+      date: parsedDate.iso || null,          // what will be saved (YYYY-MM-DD)
+      dateLabel: parsedDate.label || null,   // shown in the preview, e.g. "01 Dec 2026"
+      inputDate: row.date ?? null,           // as typed in the sheet
+      // Already saved with day/month swapped: commit corrects that bill's date instead of adding a new one
+      action: dateFix ? 'fix-date' : 'create',
+      existingBillId: dateFix?.billId || null,
+      existingDateLabel: dateFix?.fromLabel || null,
       invoiceNo: row.invoiceNo ? row.invoiceNo.toString().trim() : '',
       description: row.description || '',
       productType: row.productType || null,
@@ -301,9 +372,56 @@ export const commitBulkUpload = catchAsync(async (req, res, next) => {
     return next(new AppError('Vendor ID and a validated array of bills are required.', 400));
   }
 
-  const preparedDocs = bills.map((bill) => ({
+  // Re-check every row before anything is saved; one bad row blocks the whole upload
+  const problems = [];
+  bills.forEach((bill, i) => {
+    const rowNo = bill.originalRow || i + 1;
+    if (bill.isValid === false) problems.push(`Row ${rowNo}: has validation errors`);
+    if (parseIsoBillDate(bill.date).error) problems.push(`Row ${rowNo}: invalid date "${bill.date}"`);
+    if (!bill.invoiceNo || !bill.description) problems.push(`Row ${rowNo}: invoice number and description are required`);
+    if (!parseExcelAmount(bill.baseAmount)) problems.push(`Row ${rowNo}: base amount must be non-zero`);
+  });
+
+  // Date corrections: the saved bill must still be this vendor's, same invoice and amount, date swapped
+  const dateFixRows = bills.filter((b) => b.action === 'fix-date');
+  const createRows = bills.filter((b) => b.action !== 'fix-date');
+  const fixIds = dateFixRows.map((b) => b.existingBillId).filter((id) => mongoose.isValidObjectId(id));
+  const billsToFix = new Map((await PurchaseLedger.find({ _id: { $in: fixIds }, vendor: vendorId }).select('invoiceNo date credit').lean())
+    .map((b) => [String(b._id), b]));
+  dateFixRows.forEach((row, i) => {
+    const rowNo = row.originalRow || i + 1;
+    const saved = billsToFix.get(String(row.existingBillId));
+    const ok = saved
+      && saved.invoiceNo?.trim().toLowerCase() === String(row.invoiceNo).trim().toLowerCase()
+      && saved.credit === row.payableAmount
+      && isSwappedDate(saved.date, row.date);
+    if (!ok) problems.push(`Row ${rowNo}: bill "${row.invoiceNo}" can no longer be date-corrected, upload the file again`);
+  });
+
+  // New bills must not already exist (the preview may be stale)
+  const existingKeys = new Set((await PurchaseLedger.find({ vendor: vendorId }).select('invoiceNo').lean())
+    .map((b) => b.invoiceNo?.trim().toLowerCase()));
+  createRows.forEach((row, i) => {
+    if (existingKeys.has(String(row.invoiceNo).trim().toLowerCase())) {
+      problems.push(`Row ${row.originalRow || i + 1}: invoice "${row.invoiceNo}" already exists`);
+    }
+  });
+
+  if (problems.length > 0) {
+    return next(new AppError(`Nothing was saved. Fix these rows and upload again: ${problems.slice(0, 5).join('; ')}${problems.length > 5 ? ` (+${problems.length - 5} more)` : ''}`, 400));
+  }
+
+  // updateOne bumps updatedAt, so the sync API passes the corrected date on
+  let datesFixed = 0;
+  for (const row of dateFixRows) {
+    const saved = billsToFix.get(String(row.existingBillId));
+    const res = await PurchaseLedger.updateOne({ _id: saved._id, date: saved.date }, { $set: { date: new Date(row.date) } });
+    datesFixed += res.modifiedCount;
+  }
+
+  const preparedDocs = createRows.map((bill) => ({
     vendor: vendorId,
-    date: new Date(bill.date),
+    date: new Date(bill.date), // YYYY-MM-DD → midnight UTC, same as the single-entry form
     invoiceNo: bill.invoiceNo,
     description: bill.description,
     productType: bill.productType || null,
@@ -327,12 +445,13 @@ export const commitBulkUpload = catchAsync(async (req, res, next) => {
     unallocatedAmount: 0
   }));
 
-  const insertedDocs = await PurchaseLedger.insertMany(preparedDocs);
+  const insertedDocs = preparedDocs.length ? await PurchaseLedger.insertMany(preparedDocs) : [];
 
   res.status(201).json({
     status: 'success',
     data: {
-      insertedCount: insertedDocs.length
+      insertedCount: insertedDocs.length,
+      datesFixed
     }
   });
 });
