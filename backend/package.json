@@ -9,7 +9,8 @@
     "start": "node server.js",
     "check:march-closing": "node scripts/checkMarchClosingBalance.js",
     "check:vendor-circuits": "node scripts/checkVendorCircuitIds.js",
-    "check:vendor-circuits:summary": "node scripts/checkVendorCircuitIds.js --summary"
+    "check:vendor-circuits:summary": "node scripts/checkVendorCircuitIds.js --summary",
+    "fix:bill-dates": "node scripts/fixSwappedBillDates.js"
   },
   "keywords": [],
   "author": "",

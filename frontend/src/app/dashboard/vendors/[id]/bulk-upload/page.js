@@ -10,6 +10,17 @@ import DashboardLayout from "@/app/common/layout/DashboardLayout";
 import { safeFormatCurrency } from "@/app/common/lib/utils";
 import { purchaseLedgerService } from "@/app/modules/purchaseLedger/purchaseLedger.service";
 
+const DATE_COLUMN = "Date (DD-MM-YYYY)";
+
+// Real date cell → "DD-MM-YYYY"; typed text is sent as typed and checked strictly by the server
+const excelDateToText = (value, displayText) => {
+  if (typeof value === "number") {
+    const d = XLSX.SSF.parse_date_code(value);
+    if (d && d.y && d.m && d.d) return `${String(d.d).padStart(2, "0")}-${String(d.m).padStart(2, "0")}-${d.y}`;
+  }
+  return displayText ?? null;
+};
+
 export default function BulkUploadPage() {
   const router = useRouter();
   const params = useParams();
@@ -58,9 +69,12 @@ export default function BulkUploadPage() {
         const worksheet = workbook.Sheets[sheetName];
 
         const rawJson = XLSX.utils.sheet_to_json(worksheet, { raw: false });
+        // Same rows with underlying values: a real Excel date cell is a serial number here,
+        // so it can be turned into DD-MM-YYYY whatever display format the cell uses
+        const valueJson = XLSX.utils.sheet_to_json(worksheet, { raw: true });
 
-        const billsToValidate = rawJson.map(row => ({
-          date: row["Date (DD-MM-YYYY)"] || null,
+        const billsToValidate = rawJson.map((row, i) => ({
+          date: excelDateToText(valueJson[i]?.[DATE_COLUMN], row[DATE_COLUMN]),
           invoiceNo: row["Invoice Number"] || null,
           description: row["Description"] || null,
           baseAmount: row["Base Amount"] || 0,
@@ -109,9 +123,13 @@ export default function BulkUploadPage() {
     const toastId = toast.loading("Saving validated bills to ledger...");
 
     try {
-      await purchaseLedgerService.commitBulkUpload({ vendorId, bills: previewData });
-      toast.success("Bulk upload successful!", { id: toastId });
-      router.push('/dashboard/vendors/${vendorId}');
+      const res = await purchaseLedgerService.commitBulkUpload({ vendorId, bills: previewData });
+      const { insertedCount = 0, datesFixed = 0 } = res?.data?.data || {};
+      const parts = [];
+      if (insertedCount) parts.push(`${insertedCount} bill${insertedCount === 1 ? "" : "s"} added`);
+      if (datesFixed) parts.push(`${datesFixed} date${datesFixed === 1 ? "" : "s"} corrected`);
+      toast.success(parts.length ? `Bulk upload successful: ${parts.join(", ")}.` : "Bulk upload successful!", { id: toastId });
+      router.push(`/dashboard/purchase-ledger/${vendorId}`);
     } catch (error) {
       toast.error(error?.response?.data?.message || "Failed to commit upload.", { id: toastId });
     } finally {
@@ -212,7 +230,11 @@ export default function BulkUploadPage() {
                       <td className="px-5 py-4 font-bold text-slate-400">{row.originalRow}</td>
                       <td className="px-5 py-4">
                         <p className="font-bold text-slate-900">{row.invoiceNo || "MISSING"}</p>
-                        <p className="text-xs text-slate-500">{row.date || "No Date"}</p>
+                        {row.dateLabel ? (
+                          <p className="text-xs font-semibold text-slate-600" title={`In sheet: ${row.inputDate ?? ""}`}>{row.dateLabel}</p>
+                        ) : (
+                          <p className="text-xs font-bold text-red-600">{row.inputDate ? `"${row.inputDate}"` : "No Date"}</p>
+                        )}
                         {row.remarks && (
                           <p className="text-[10px] text-slate-400 mt-1 italic line-clamp-1 max-w-[150px]">
                             Note: {row.remarks}
@@ -224,7 +246,12 @@ export default function BulkUploadPage() {
                       <td className="px-5 py-4 font-medium text-right text-red-500">-{safeFormatCurrency(row.tdsAmount)}</td>
                       <td className="px-5 py-4 font-black text-right text-orange-600">{safeFormatCurrency(row.payableAmount)}</td>
                       <td className="px-5 py-4 min-w-[250px]">
-                        {row.isValid ? (
+                        {row.isValid && row.action === "fix-date" ? (
+                          <span className="inline-flex flex-col gap-0.5 text-xs font-bold text-amber-700 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-lg leading-tight">
+                            Already saved with wrong date
+                            <span className="font-semibold">Date will be corrected: {row.existingDateLabel} → {row.dateLabel}</span>
+                          </span>
+                        ) : row.isValid ? (
                           <span className="text-emerald-600 text-xs font-bold bg-emerald-50 border border-emerald-100 px-2.5 py-1 rounded-lg">Valid</span>
                         ) : (
                           <div className="flex flex-col gap-1.5">
@@ -249,7 +276,15 @@ export default function BulkUploadPage() {
                   <span className="w-5 h-5 rounded-full bg-slate-200 text-slate-600 flex items-center justify-center text-[10px]">4</span>
                   Step 4: Commit Data
                 </p>
-                <p className="text-xs text-slate-500 mt-1 pl-7">Finalize and post these {previewData.length} records to the ledger.</p>
+                <p className="text-xs text-slate-500 mt-1 pl-7">
+                  {(() => {
+                    const fixes = previewData.filter((r) => r.action === "fix-date").length;
+                    const adds = previewData.length - fixes;
+                    return fixes
+                      ? `Post ${adds} new record${adds === 1 ? "" : "s"} and correct the date of ${fixes} saved bill${fixes === 1 ? "" : "s"}.`
+                      : `Finalize and post these ${previewData.length} records to the ledger.`;
+                  })()}
+                </p>
               </div>
 
               <Button
