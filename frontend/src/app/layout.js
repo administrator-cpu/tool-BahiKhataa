@@ -5,6 +5,7 @@ import CacheReady from "@/app/common/components/CacheReady";
 import { Toaster } from "react-hot-toast";
 import { AuthProvider } from "./common/context/AuthContext";
 import UpdateNotifier from "./common/components/UpdateNotifier";
+import ClientErrorReporter from "./common/components/ClientErrorReporter";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -92,6 +93,7 @@ export default function RootLayout({ children }) {
         <Toaster position="top-center" reverseOrder={false} />
         <UpdateNotifier />
         <CacheReady />
+        <ClientErrorReporter />
       </body>
     </html>
   );
